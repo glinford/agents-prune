@@ -17,9 +17,9 @@ pub fn file_mtime_secs(path: &Path) -> Option<u64> {
 pub fn ts_predicate(table: &SqliteTable) -> String {
     match table.unit {
         TsUnit::Iso8601 => format!(
-            "{} < strftime('%Y-%m-%dT%H:%M:%fZ', ?, 'unixepoch')",
+            "{} < strftime('%Y-%m-%dT%H:%M:%fZ', ?1, 'unixepoch')",
             table.ts_column
         ),
-        _ => format!("{} < ?", table.ts_column),
+        _ => format!("{} < ?1", table.ts_column),
     }
 }

@@ -357,7 +357,7 @@ static CODEX_TARGETS: &[Target] = &[
             name: "thread_goals",
             ts_column: "updated_at_ms",
             unit: TsUnit::Millis,
-            extra_where: "",
+            extra_where: "AND status = 'complete'",
             cleanup: &[],
         }]),
     },
@@ -366,7 +366,7 @@ static CODEX_TARGETS: &[Target] = &[
 // ===========================================================================
 // Conductor  —  dirs::data_dir()/com.conductor.app (macOS/Linux/Windows)
 // ===========================================================================
-// Pruned:    session_messages (SQLite row-level by created_at)
+// Pruned:    session_messages for sessions whose newest message is past retention
 // Preserved: settings, sessions, workspaces, repos, attachments, etc.
 // ===========================================================================
 static CONDUCTOR_TARGETS: &[Target] = &[Target {
@@ -377,7 +377,7 @@ static CONDUCTOR_TARGETS: &[Target] = &[Target {
         name: "session_messages",
         ts_column: "created_at",
         unit: TsUnit::Iso8601,
-        extra_where: "",
+        extra_where: "AND session_id IN (SELECT session_id FROM session_messages GROUP BY session_id HAVING MAX(created_at) < strftime('%Y-%m-%dT%H:%M:%fZ', ?1, 'unixepoch'))",
         cleanup: &[],
     }]),
 }];

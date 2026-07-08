@@ -293,10 +293,28 @@ pub fn prune_target(target: &Target, base: &Path, cutoff: &Cutoff) -> PruneResul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{Category, SqliteTable, Target, TargetKind, TsUnit};
     use crate::scanner::Cutoff;
+    use rusqlite::Connection;
     use std::fs::{self, FileTimes};
     use std::time::{Duration, SystemTime};
     use tempfile::TempDir;
+
+    static GOAL_TABLES: &[SqliteTable] = &[SqliteTable {
+        name: "thread_goals",
+        ts_column: "updated_at_ms",
+        unit: TsUnit::Millis,
+        extra_where: "AND status = 'complete'",
+        cleanup: &[],
+    }];
+
+    static CONDUCTOR_MESSAGE_TABLES: &[SqliteTable] = &[SqliteTable {
+        name: "session_messages",
+        ts_column: "created_at",
+        unit: TsUnit::Iso8601,
+        extra_where: "AND session_id IN (SELECT session_id FROM session_messages GROUP BY session_id HAVING MAX(created_at) < strftime('%Y-%m-%dT%H:%M:%fZ', ?1, 'unixepoch'))",
+        cleanup: &[],
+    }];
 
     fn make_file(path: &Path, age_secs: u64, content: &[u8]) {
         fs::write(path, content).unwrap();
@@ -392,5 +410,120 @@ mod tests {
 
         // Restore permissions so TempDir cleanup works.
         let _ = fs::set_permissions(dir.path(), PermissionsExt::from_mode(0o755));
+    }
+
+    #[test]
+    fn prune_goals_keeps_unfinished_old_goals() {
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("goals.sqlite");
+        let cutoff = Cutoff::from_days(7);
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute(
+                "CREATE TABLE thread_goals (
+                    thread_id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    updated_at_ms INTEGER NOT NULL
+                )",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO thread_goals VALUES ('done-old', 'complete', ?1)",
+                [(cutoff.millis - 1) as i64],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO thread_goals VALUES ('paused-old', 'paused', ?1)",
+                [(cutoff.millis - 1) as i64],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO thread_goals VALUES ('done-new', 'complete', ?1)",
+                [(cutoff.millis + 1) as i64],
+            )
+            .unwrap();
+        }
+
+        let target = Target {
+            category: Category::Goals,
+            rel: "goals.sqlite",
+            desc: "goals database",
+            kind: TargetKind::Sqlite(GOAL_TABLES),
+        };
+        let result = prune_sqlite_target(&target, dir.path(), &cutoff);
+        assert_eq!(result.items_deleted, 1);
+        assert_eq!(result.errors, 0);
+
+        let conn = Connection::open(&db_path).unwrap();
+        let remaining: Vec<String> = conn
+            .prepare("SELECT thread_id FROM thread_goals ORDER BY thread_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(remaining, vec!["done-new", "paused-old"]);
+    }
+
+    #[test]
+    fn prune_conductor_messages_keeps_mixed_age_sessions_intact() {
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("conductor.db");
+        let cutoff = Cutoff {
+            secs: 1_800_000_000,
+            millis: 1_800_000_000_000,
+        };
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute(
+                "CREATE TABLE session_messages (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT,
+                    created_at TEXT NOT NULL
+                )",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO session_messages VALUES
+                    ('old-1', 'old-session', '2026-01-01T00:00:00.000Z'),
+                    ('old-2', 'old-session', '2026-01-02T00:00:00.000Z'),
+                    ('mixed-old', 'mixed-session', '2026-01-01T00:00:00.000Z'),
+                    ('mixed-new', 'mixed-session', '2028-01-01T00:00:00.000Z')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let target = Target {
+            category: Category::History,
+            rel: "conductor.db",
+            desc: "conversation messages",
+            kind: TargetKind::Sqlite(CONDUCTOR_MESSAGE_TABLES),
+        };
+        let result = prune_sqlite_target(&target, dir.path(), &cutoff);
+        assert_eq!(result.items_deleted, 2);
+        assert_eq!(result.errors, 0);
+
+        let conn = Connection::open(&db_path).unwrap();
+        let old_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM session_messages WHERE session_id = 'old-session'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mixed_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM session_messages WHERE session_id = 'mixed-session'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(old_count, 0);
+        assert_eq!(mixed_count, 2);
     }
 }

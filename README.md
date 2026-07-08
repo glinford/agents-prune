@@ -61,12 +61,12 @@ cargo run -- --yes
 | **history** | `projects/`, `history.jsonl`, `sessions/`, `session-env/`, `file-history/` | `sessions/`, `history.jsonl`, `history.json`, `session_index.jsonl`, `attachments/` | `conductor.db` (`session_messages` row-level) |
 | **memories** | — | `memories_1.sqlite` (row-level), `memories/` | — |
 | **logs** | `daemon.log`, `debug/`, `shell-snapshots/`, `jobs/`, `tasks/`, `backups/`, `paste-cache/`, `stats-cache.json` | `logs_2.sqlite` (row-level), `state_5.sqlite` (row-level), `log/`, `shell_snapshots/`, `cache/`, `.tmp/` | — |
-| **goals** | — | `goals_1.sqlite` (row-level) | — |
+| **goals** | — | `goals_1.sqlite` (completed goals, row-level) | — |
 
 ### How it prunes
 
 - **Files**: deleted by modification time — files newer than the retention window are kept.
-- **SQLite databases**: old rows are `DELETE`d by timestamp column, then `VACUUM`ed to reclaim disk space. Recent rows are preserved.
+- **SQLite databases**: old eligible rows are `DELETE`d by timestamp column, then `VACUUM`ed to reclaim disk space. Recent rows are preserved. Conductor message pruning only removes sessions whose newest message is outside the retention window, and Codex goal pruning only removes completed goals.
 
 ### SQLite row-level pruning
 
@@ -74,10 +74,10 @@ cargo run -- --yes
 |----------|-------|-------------------|------|
 | `logs_2.sqlite` | `logs` | `ts` | seconds |
 | `state_5.sqlite` | `threads` | `updated_at_ms` | milliseconds |
-| `goals_1.sqlite` | `thread_goals` | `updated_at_ms` | milliseconds |
+| `goals_1.sqlite` | `thread_goals` | `updated_at_ms` | milliseconds (`status = complete`) |
 | `memories_1.sqlite` | `stage1_outputs` | `source_updated_at` | milliseconds |
 | `memories_1.sqlite` | `jobs` | `finished_at` | milliseconds |
-| `conductor.db` | `session_messages` | `created_at` | ISO-8601 |
+| `conductor.db` | `session_messages` | `created_at` | ISO-8601 (only fully expired sessions) |
 
 ## What it never touches
 

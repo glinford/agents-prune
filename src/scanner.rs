@@ -39,6 +39,7 @@ impl TargetScan {
             && self.kept_bytes == 0
             && self.prunable_count == 0
             && self.kept_count == 0
+            && self.db_file_size == 0
     }
 }
 
@@ -92,7 +93,10 @@ impl Cutoff {
 fn scan_single_file(path: &Path, cutoff: &Cutoff) -> TargetScan {
     let mut scan = TargetScan::default();
     let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let mtime = file_mtime_secs(path).unwrap_or(u64::MAX);
+    let mtime = match file_mtime_secs(path) {
+        Some(t) => t,
+        None => return scan, // Cannot determine age; don't classify.
+    };
 
     if mtime < cutoff.secs {
         scan.prunable_bytes = size;
@@ -113,7 +117,10 @@ fn scan_directory(path: &Path, cutoff: &Cutoff) -> TargetScan {
             continue;
         }
         let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-        let mtime = file_mtime_secs(entry.path()).unwrap_or(u64::MAX);
+        let mtime = match file_mtime_secs(entry.path()) {
+            Some(t) => t,
+            None => continue,
+        };
 
         if mtime < cutoff.secs {
             scan.prunable_bytes += size;
@@ -299,7 +306,7 @@ pub fn scan_agent(agent: &Agent, cutoff: &Cutoff) -> [(&'static Category, Catego
 
     for target in agent.targets {
         let result = scan_target(target, &agent.home, cutoff);
-        if result.is_empty() && result.db_file_size == 0 {
+        if result.is_empty() {
             continue;
         }
 
@@ -321,10 +328,10 @@ pub fn scan_agent(agent: &Agent, cutoff: &Cutoff) -> [(&'static Category, Catego
     }
 
     [
-        (&Category::History, stats[0].clone()),
-        (&Category::Memories, stats[1].clone()),
-        (&Category::Logs, stats[2].clone()),
-        (&Category::Goals, stats[3].clone()),
+        (&Category::History, std::mem::take(&mut stats[0])),
+        (&Category::Memories, std::mem::take(&mut stats[1])),
+        (&Category::Logs, std::mem::take(&mut stats[2])),
+        (&Category::Goals, std::mem::take(&mut stats[3])),
     ]
 }
 

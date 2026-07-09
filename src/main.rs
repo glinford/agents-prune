@@ -74,9 +74,9 @@ fn main() -> Result<()> {
     let cutoff = Cutoff::from_days(cli.keep_days);
 
     // Scan everything first.
-    let scanned: Vec<(Agent, [(&Category, scanner::CategoryScan); 4])> = agents
+    let scanned: Vec<(&Agent, [(&Category, scanner::CategoryScan); 4])> = agents
         .iter()
-        .map(|a| (a.clone(), scan_agent(a, &cutoff)))
+        .map(|a| (a, scan_agent(a, &cutoff)))
         .collect();
 
     let mut total_prunable: u64 = 0;

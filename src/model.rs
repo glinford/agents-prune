@@ -81,12 +81,12 @@ pub struct Agent {
 }
 
 impl Agent {
-    fn targets_for(slug: &str) -> &'static [Target] {
+    fn targets_for(slug: &str) -> Option<&'static [Target]> {
         match slug {
-            "claude" => CLAUDE_TARGETS,
-            "codex" => CODEX_TARGETS,
-            "conductor" => CONDUCTOR_TARGETS,
-            _ => panic!("unknown agent slug: {slug}"),
+            "claude" => Some(CLAUDE_TARGETS),
+            "codex" => Some(CODEX_TARGETS),
+            "conductor" => Some(CONDUCTOR_TARGETS),
+            _ => None,
         }
     }
 
@@ -101,20 +101,20 @@ impl Agent {
         let mut agents = Vec::new();
 
         let claude_path = home.join(".claude");
-        if claude_path.is_dir() {
+        if claude_path.is_dir() && let Some(targets) = Self::targets_for("claude") {
             agents.push(Agent {
                 name: "Claude Code",
                 home: claude_path,
-                targets: Self::targets_for("claude"),
+                targets,
             });
         }
 
         let codex_path = home.join(".codex");
-        if codex_path.is_dir() {
+        if codex_path.is_dir() && let Some(targets) = Self::targets_for("codex") {
             agents.push(Agent {
                 name: "Codex",
                 home: codex_path,
-                targets: Self::targets_for("codex"),
+                targets,
             });
         }
 
@@ -123,11 +123,11 @@ impl Agent {
         // Linux: ~/.local/share/com.conductor.app
         // Windows: %APPDATA%/com.conductor.app
         let conductor_path = data_dir.join("com.conductor.app");
-        if conductor_path.is_dir() {
+        if conductor_path.is_dir() && let Some(targets) = Self::targets_for("conductor") {
             agents.push(Agent {
                 name: "Conductor",
                 home: conductor_path,
-                targets: Self::targets_for("conductor"),
+                targets,
             });
         }
 

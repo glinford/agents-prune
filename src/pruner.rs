@@ -30,52 +30,88 @@ impl PruneResult {
 // ---------------------------------------------------------------------------
 
 /// Delete a single file if its mtime is older than the cutoff.
-/// Returns (bytes_reclaimed, deleted, errors).
-fn prune_single_file(path: &Path, cutoff: &Cutoff) -> (u64, u64, u64) {
-    let mtime = file_mtime_secs(path).unwrap_or(u64::MAX);
+/// Returns a `PruneResult` describing the outcome.
+fn prune_single_file(path: &Path, cutoff: &Cutoff) -> PruneResult {
+    let mtime = match file_mtime_secs(path) {
+        Some(t) => t,
+        None => {
+            return PruneResult {
+                errors: 1,
+                ..Default::default()
+            };
+        }
+    };
     if mtime >= cutoff.secs {
-        return (0, 0, 0); // Keep recent files.
+        return PruneResult::default(); // Keep recent files.
     }
     let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     match fs::remove_file(path) {
-        Ok(()) => (size, 1, 0),
-        Err(_) => (0, 0, 1),
+        Ok(()) => PruneResult {
+            bytes_reclaimed: size,
+            items_deleted: 1,
+            errors: 0,
+        },
+        Err(_) => PruneResult {
+            errors: 1,
+            ..Default::default()
+        },
     }
 }
 
 /// Walk a directory, collect files older than the cutoff, then delete them
-/// in parallel using rayon. Returns (bytes_reclaimed, deleted, errors).
-fn prune_directory(path: &Path, cutoff: &Cutoff) -> (u64, u64, u64) {
-    // Collect candidates first (single-threaded walk — listing is fast).
-    let to_delete: Vec<(PathBuf, u64)> = WalkDir::new(path)
+/// in parallel using rayon. Returns a `PruneResult` describing the outcome.
+fn prune_directory(path: &Path, cutoff: &Cutoff) -> PruneResult {
+    let mut to_delete: Vec<(PathBuf, u64)> = Vec::new();
+    let mut errors = 0u64;
+
+    for entry in WalkDir::new(path)
         .into_iter()
         .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
-        .filter_map(|e| {
-            let mtime = file_mtime_secs(e.path()).unwrap_or(u64::MAX);
-            if mtime >= cutoff.secs {
-                return None; // Keep recent files.
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let mtime = match file_mtime_secs(entry.path()) {
+            Some(t) => t,
+            None => {
+                errors += 1;
+                continue;
             }
-            let size = e.metadata().map(|m| m.len()).unwrap_or(0);
-            Some((e.path().to_path_buf(), size))
-        })
-        .collect();
-
-    if to_delete.is_empty() {
-        return (0, 0, 0);
+        };
+        if mtime >= cutoff.secs {
+            continue; // Keep recent files.
+        }
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        to_delete.push((entry.path().to_path_buf(), size));
     }
 
-    // Delete in parallel — I/O-bound, so rayon's thread pool helps a lot.
-    let results: Vec<Option<u64>> = to_delete
+    if to_delete.is_empty() {
+        return PruneResult {
+            errors,
+            ..Default::default()
+        };
+    }
+
+    let mut result = to_delete
         .par_iter()
-        .map(|(path, size)| fs::remove_file(path).ok().map(|()| *size))
-        .collect();
+        .map(|(path, size)| match fs::remove_file(path) {
+            Ok(()) => PruneResult {
+                bytes_reclaimed: *size,
+                items_deleted: 1,
+                errors: 0,
+            },
+            Err(_) => PruneResult {
+                errors: 1,
+                ..Default::default()
+            },
+        })
+        .reduce(PruneResult::default, |mut a, b| {
+            a.add(&b);
+            a
+        });
 
-    let deleted = results.iter().filter(|r| r.is_some()).count() as u64;
-    let bytes = results.iter().filter_map(|r| *r).sum();
-    let errors = to_delete.len() as u64 - deleted;
-
-    (bytes, deleted, errors)
+    result.errors += errors;
+    result
 }
 
 /// Remove empty directories left after file deletion. Walks bottom-up
@@ -101,7 +137,7 @@ fn prune_files_target(target: &Target, base: &Path, cutoff: &Cutoff) -> PruneRes
         return PruneResult::default();
     }
 
-    let (bytes, deleted, errors) = if abs.is_file() {
+    let result = if abs.is_file() {
         prune_single_file(&abs, cutoff)
     } else {
         prune_directory(&abs, cutoff)
@@ -112,11 +148,7 @@ fn prune_files_target(target: &Target, base: &Path, cutoff: &Cutoff) -> PruneRes
         cleanup_empty_dirs(&abs);
     }
 
-    PruneResult {
-        bytes_reclaimed: bytes,
-        items_deleted: deleted,
-        errors,
-    }
+    result
 }
 
 // ---------------------------------------------------------------------------
@@ -311,10 +343,10 @@ mod tests {
         let path = dir.path().join("old.log");
         make_file(&path, 86400 * 30, b"old data");
         let cutoff = Cutoff::from_days(7);
-        let (bytes, deleted, errors) = prune_single_file(&path, &cutoff);
-        assert_eq!(deleted, 1);
-        assert_eq!(errors, 0);
-        assert_eq!(bytes, 8); // "old data" = 8 bytes
+        let result = prune_single_file(&path, &cutoff);
+        assert_eq!(result.items_deleted, 1);
+        assert_eq!(result.errors, 0);
+        assert_eq!(result.bytes_reclaimed, 8); // "old data" = 8 bytes
         assert!(!path.exists());
     }
 
@@ -324,10 +356,10 @@ mod tests {
         let path = dir.path().join("new.log");
         make_file(&path, 3600, b"new");
         let cutoff = Cutoff::from_days(7);
-        let (bytes, deleted, errors) = prune_single_file(&path, &cutoff);
-        assert_eq!(deleted, 0);
-        assert_eq!(errors, 0);
-        assert_eq!(bytes, 0);
+        let result = prune_single_file(&path, &cutoff);
+        assert_eq!(result.items_deleted, 0);
+        assert_eq!(result.errors, 0);
+        assert_eq!(result.bytes_reclaimed, 0);
         assert!(path.exists());
     }
 
@@ -340,10 +372,10 @@ mod tests {
         make_file(&new_file, 3600, b"new");
 
         let cutoff = Cutoff::from_days(7);
-        let (bytes, deleted, errors) = prune_directory(dir.path(), &cutoff);
-        assert_eq!(deleted, 1);
-        assert_eq!(errors, 0);
-        assert_eq!(bytes, 3); // "old" = 3 bytes
+        let result = prune_directory(dir.path(), &cutoff);
+        assert_eq!(result.items_deleted, 1);
+        assert_eq!(result.errors, 0);
+        assert_eq!(result.bytes_reclaimed, 3); // "old" = 3 bytes
         assert!(!old_file.exists());
         assert!(new_file.exists());
     }
@@ -386,9 +418,9 @@ mod tests {
         let _ = fs::set_permissions(dir.path(), PermissionsExt::from_mode(0o555));
 
         let cutoff = Cutoff::from_days(7);
-        let (_, _, errors) = prune_directory(dir.path(), &cutoff);
+        let result = prune_directory(dir.path(), &cutoff);
         // On some systems this may still succeed; just ensure no panic.
-        let _ = errors;
+        let _ = result.errors;
 
         // Restore permissions so TempDir cleanup works.
         let _ = fs::set_permissions(dir.path(), PermissionsExt::from_mode(0o755));

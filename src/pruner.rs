@@ -177,20 +177,10 @@ fn delete_old_rows(
     Ok(n as u64)
 }
 
-/// Prune a SQLite database: delete old rows from each table, run cleanup
-/// SQL, checkpoint the WAL, and VACUUM to reclaim disk space.
-fn prune_sqlite_target(target: &Target, base: &Path, cutoff: &Cutoff) -> PruneResult {
-    let abs = target.abs(base);
-    if !abs.exists() {
-        return PruneResult::default();
-    }
-
-    let tables = match &target.kind {
-        TargetKind::Sqlite(tables) => tables,
-        _ => return PruneResult::default(),
-    };
-
-    let mut conn = match Connection::open(&abs) {
+/// Prune a single SQLite database file: delete old rows from each table,
+/// run cleanup SQL, checkpoint the WAL, and VACUUM to reclaim disk space.
+fn prune_single_sqlite(abs: &Path, tables: &[SqliteTable], cutoff: &Cutoff) -> PruneResult {
+    let mut conn = match Connection::open(abs) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("  \x1b[31merror\x1b[0m: cannot open {}: {e}", abs.display());
@@ -214,7 +204,7 @@ fn prune_sqlite_target(target: &Target, base: &Path, cutoff: &Cutoff) -> PruneRe
 
     // Measure the main DB file size (not WAL) so that post-VACUUM WAL growth
     // from a running agent doesn't mask the actual space reclaimed.
-    let db_size_before = sqlite_main_size(&abs);
+    let db_size_before = sqlite_main_size(abs);
 
     let mut rows_deleted = 0u64;
     let mut errors = 0u64;
@@ -225,7 +215,7 @@ fn prune_sqlite_target(target: &Target, base: &Path, cutoff: &Cutoff) -> PruneRe
         Ok(tx) => {
             let mut pending_rows = 0u64;
             let mut delete_errors = 0u64;
-            for table in *tables {
+            for table in tables {
                 match delete_old_rows(&tx, table, cutoff) {
                     Ok(n) => pending_rows += n,
                     Err(e) => {
@@ -292,7 +282,7 @@ fn prune_sqlite_target(target: &Target, base: &Path, cutoff: &Cutoff) -> PruneRe
     }
 
     // Measure the main DB file size after VACUUM (WAL is reset by VACUUM).
-    let db_size_after = sqlite_main_size(&abs);
+    let db_size_after = sqlite_main_size(abs);
     let bytes_reclaimed = db_size_before.saturating_sub(db_size_after);
 
     PruneResult {
@@ -300,6 +290,22 @@ fn prune_sqlite_target(target: &Target, base: &Path, cutoff: &Cutoff) -> PruneRe
         items_deleted: rows_deleted,
         errors,
     }
+}
+
+/// Prune a SQLite target: resolve all matching database files (glob-aware)
+/// and prune each one, aggregating results.
+fn prune_sqlite_target(target: &Target, base: &Path, cutoff: &Cutoff) -> PruneResult {
+    let tables = match &target.kind {
+        TargetKind::Sqlite(tables) => tables,
+        _ => return PruneResult::default(),
+    };
+
+    let mut total = PruneResult::default();
+    for path in target.resolve_paths(base) {
+        let result = prune_single_sqlite(&path, tables, cutoff);
+        total.add(&result);
+    }
+    total
 }
 
 /// Size of just the main SQLite database file (excludes WAL/SHM sidecars).

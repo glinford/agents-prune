@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The four prunable categories. Configuration files are never touched.
@@ -70,6 +71,43 @@ impl Target {
     pub fn abs(&self, base: &Path) -> PathBuf {
         base.join(self.rel)
     }
+
+    /// Resolve this target to concrete path(s) relative to `base`.
+    ///
+    /// For plain paths, returns a single entry (if it exists). For glob
+    /// patterns (containing `*`), returns all matching files — this lets us
+    /// discover versioned databases like `logs_2.sqlite`, `logs_3.sqlite`,
+    /// etc. without hardcoding the version number.
+    pub fn resolve_paths(&self, base: &Path) -> Vec<PathBuf> {
+        if !self.rel.contains('*') {
+            let path = self.abs(base);
+            return if path.exists() { vec![path] } else { vec![] };
+        }
+        glob_match(base, self.rel)
+    }
+}
+
+/// Match a simple glob pattern (single `*` wildcard) against files in `dir`.
+/// Used to discover versioned database files like `logs_*.sqlite`.
+fn glob_match(dir: &Path, pattern: &str) -> Vec<PathBuf> {
+    let (prefix, suffix) = match pattern.split_once('*') {
+        Some((pre, suf)) => (pre, suf),
+        None => return Vec::new(),
+    };
+    let mut matches = Vec::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str()
+                && name.starts_with(prefix)
+                && name.ends_with(suffix)
+                && entry.path().is_file()
+            {
+                matches.push(entry.path());
+            }
+        }
+    }
+    matches.sort();
+    matches
 }
 
 /// A detected agent installation.
@@ -270,7 +308,7 @@ static CODEX_TARGETS: &[Target] = &[
     // --- memories ---
     Target {
         category: Category::Memories,
-        rel: "memories_1.sqlite",
+        rel: "memories_*.sqlite",
         desc: "memories database",
         kind: TargetKind::Sqlite(&[
             SqliteTable {
@@ -298,7 +336,7 @@ static CODEX_TARGETS: &[Target] = &[
     // --- logs ---
     Target {
         category: Category::Logs,
-        rel: "logs_2.sqlite",
+        rel: "logs_*.sqlite",
         desc: "logs database",
         kind: TargetKind::Sqlite(&[SqliteTable {
             name: "logs",
@@ -310,7 +348,7 @@ static CODEX_TARGETS: &[Target] = &[
     },
     Target {
         category: Category::Logs,
-        rel: "state_5.sqlite",
+        rel: "state_*.sqlite",
         desc: "state database",
         kind: TargetKind::Sqlite(&[SqliteTable {
             name: "threads",
@@ -351,7 +389,7 @@ static CODEX_TARGETS: &[Target] = &[
     // --- goals ---
     Target {
         category: Category::Goals,
-        rel: "goals_1.sqlite",
+        rel: "goals_*.sqlite",
         desc: "goals database",
         kind: TargetKind::Sqlite(&[SqliteTable {
             name: "thread_goals",
@@ -381,3 +419,92 @@ static CONDUCTOR_TARGETS: &[Target] = &[Target {
         cleanup: &[],
     }]),
 }];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    #[test]
+    fn resolve_paths_plain_exists() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("data.db");
+        fs::write(&path, b"x").unwrap();
+
+        let target = Target {
+            category: Category::Logs,
+            rel: "data.db",
+            desc: "",
+            kind: TargetKind::Files,
+        };
+        let resolved = target.resolve_paths(dir.path());
+        assert_eq!(resolved, vec![path]);
+    }
+
+    #[test]
+    fn resolve_paths_plain_missing() {
+        let dir = TempDir::new().unwrap();
+        let target = Target {
+            category: Category::Logs,
+            rel: "nonexistent.db",
+            desc: "",
+            kind: TargetKind::Files,
+        };
+        let resolved = target.resolve_paths(dir.path());
+        assert!(resolved.is_empty());
+    }
+
+    #[test]
+    fn resolve_paths_glob_matches_multiple() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("logs_1.sqlite"), b"a").unwrap();
+        fs::write(dir.path().join("logs_2.sqlite"), b"b").unwrap();
+        fs::write(dir.path().join("logs_3.sqlite"), b"c").unwrap();
+        // Non-matching files.
+        fs::write(dir.path().join("logs.sqlite"), b"d").unwrap();
+        fs::write(dir.path().join("other.txt"), b"e").unwrap();
+
+        let target = Target {
+            category: Category::Logs,
+            rel: "logs_*.sqlite",
+            desc: "",
+            kind: TargetKind::Files,
+        };
+        let resolved = target.resolve_paths(dir.path());
+        assert_eq!(resolved.len(), 3);
+        // Results are sorted.
+        assert!(resolved.iter().all(|p| p.to_str().unwrap().contains("logs_")));
+    }
+
+    #[test]
+    fn resolve_paths_glob_no_matches() {
+        let dir = TempDir::new().unwrap();
+        let target = Target {
+            category: Category::Goals,
+            rel: "goals_*.sqlite",
+            desc: "",
+            kind: TargetKind::Files,
+        };
+        let resolved = target.resolve_paths(dir.path());
+        assert!(resolved.is_empty());
+    }
+
+    #[test]
+    fn resolve_paths_glob_ignores_directories() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("logs_1.sqlite"), b"a").unwrap();
+        // A directory that matches the glob pattern should be skipped.
+        fs::create_dir(dir.path().join("logs_2.sqlite")).unwrap();
+
+        let target = Target {
+            category: Category::Logs,
+            rel: "logs_*.sqlite",
+            desc: "",
+            kind: TargetKind::Files,
+        };
+        let resolved = target.resolve_paths(dir.path());
+        assert_eq!(resolved.len(), 1);
+        assert!(resolved[0].to_str().unwrap().contains("logs_1.sqlite"));
+    }
+}

@@ -59,9 +59,9 @@ cargo run -- --yes
 | Category | Claude (`~/.claude`) | Codex (`~/.codex`) | Conductor (`com.conductor.app`) |
 |----------|---------------------|-------------------|--------------------------------|
 | **history** | `projects/`, `history.jsonl`, `sessions/`, `session-env/`, `file-history/` | `sessions/`, `history.jsonl`, `history.json`, `session_index.jsonl`, `attachments/` | `conductor.db` (`session_messages` row-level) |
-| **memories** | — | `memories_1.sqlite` (row-level), `memories/` | — |
-| **logs** | `daemon.log`, `debug/`, `shell-snapshots/`, `jobs/`, `tasks/`, `backups/`, `paste-cache/`, `stats-cache.json` | `logs_2.sqlite` (row-level), `state_5.sqlite` (row-level), `log/`, `shell_snapshots/`, `cache/`, `.tmp/` | — |
-| **goals** | — | `goals_1.sqlite` (row-level) | — |
+| **memories** | — | `memories_*.sqlite` (row-level), `memories/` | — |
+| **logs** | `daemon.log`, `debug/`, `shell-snapshots/`, `jobs/`, `tasks/`, `backups/`, `paste-cache/`, `stats-cache.json` | `logs_*.sqlite` (row-level), `state_*.sqlite` (row-level), `log/`, `shell_snapshots/`, `cache/`, `.tmp/` | — |
+| **goals** | — | `goals_*.sqlite` (row-level) | — |
 
 ### How it prunes
 
@@ -72,12 +72,14 @@ cargo run -- --yes
 
 | Database | Table | Timestamp column | Unit |
 |----------|-------|-------------------|------|
-| `logs_2.sqlite` | `logs` | `ts` | seconds |
-| `state_5.sqlite` | `threads` | `updated_at_ms` | milliseconds |
-| `goals_1.sqlite` | `thread_goals` | `updated_at_ms` | milliseconds |
-| `memories_1.sqlite` | `stage1_outputs` | `source_updated_at` | milliseconds |
-| `memories_1.sqlite` | `jobs` | `finished_at` | milliseconds |
+| `logs_*.sqlite` | `logs` | `ts` | seconds |
+| `state_*.sqlite` | `threads` | `updated_at_ms` | milliseconds |
+| `goals_*.sqlite` | `thread_goals` | `updated_at_ms` | milliseconds |
+| `memories_*.sqlite` | `stage1_outputs` | `source_updated_at` | milliseconds |
+| `memories_*.sqlite` | `jobs` | `finished_at` | milliseconds |
 | `conductor.db` | `session_messages` | `created_at` | ISO-8601 |
+
+The `*` wildcard databases (e.g. `logs_2.sqlite`) use versioned filenames that vary per installation. The tool discovers all matching files at runtime via glob, so any version number is handled automatically.
 
 ## What it never touches
 

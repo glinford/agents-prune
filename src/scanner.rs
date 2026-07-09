@@ -216,21 +216,11 @@ fn count_table_rows(conn: &Connection, table: &SqliteTable, cutoff: &Cutoff) -> 
     (prunable, total.saturating_sub(prunable))
 }
 
-/// Scan a SQLite target: open the DB and count prunable vs kept rows.
-fn scan_sqlite_target(target: &Target, base: &Path, cutoff: &Cutoff) -> TargetScan {
-    let abs = target.abs(base);
-    if !abs.exists() {
-        return TargetScan::default();
-    }
+/// Scan a single SQLite database file: open it and count prunable vs kept rows.
+fn scan_single_sqlite(abs: &Path, tables: &[SqliteTable], cutoff: &Cutoff) -> TargetScan {
+    let db_size = sqlite_total_size(abs);
 
-    let db_size = sqlite_total_size(&abs);
-
-    let tables = match &target.kind {
-        TargetKind::Sqlite(tables) => tables,
-        _ => return TargetScan::default(),
-    };
-
-    let conn = match Connection::open(&abs) {
+    let conn = match Connection::open(abs) {
         Ok(c) => c,
         Err(_) => {
             return TargetScan {
@@ -251,7 +241,7 @@ fn scan_sqlite_target(target: &Target, base: &Path, cutoff: &Cutoff) -> TargetSc
     let mut total_table_size: u64 = 0;
     let mut dbstat_available = false;
 
-    for table in *tables {
+    for table in tables {
         let (prunable, kept) = count_table_rows(&conn, table, cutoff);
         total_prunable_rows += prunable;
         total_kept_rows += kept;
@@ -286,6 +276,23 @@ fn scan_sqlite_target(target: &Target, base: &Path, cutoff: &Cutoff) -> TargetSc
         is_sqlite: true,
         db_file_size: db_size,
     }
+}
+
+/// Scan a SQLite target: resolve all matching database files (glob-aware)
+/// and aggregate row counts and size estimates.
+fn scan_sqlite_target(target: &Target, base: &Path, cutoff: &Cutoff) -> TargetScan {
+    let tables = match &target.kind {
+        TargetKind::Sqlite(tables) => tables,
+        _ => return TargetScan::default(),
+    };
+
+    let mut total = TargetScan::default();
+    for path in target.resolve_paths(base) {
+        let result = scan_single_sqlite(&path, tables, cutoff);
+        total.add(&result);
+        total.is_sqlite = true;
+    }
+    total
 }
 
 // ---------------------------------------------------------------------------
